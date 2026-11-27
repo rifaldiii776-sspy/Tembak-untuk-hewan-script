@@ -1,0 +1,654 @@
+
+-- ==========================================
+-- AUTO FARM PET V4
+-- 2 GUI TORA
+-- ==========================================
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local LP = Players.LocalPlayer
+local R = RS:WaitForChild("Remotes")
+
+-- STOP SCRIPT LAMA
+pcall(function()
+    if getgenv and getgenv().__PetFarmStop then
+        getgenv().__PetFarmStop()
+    end
+end)
+
+-- LOAD TORA
+local okLib, library = pcall(function()
+    return loadstring(game:HttpGet(
+        "https://raw.githubusercontent.com/liebertsx/Tora-Library/refs/heads/main/src/librarynew"
+    ))()
+end)
+
+if not okLib or type(library) ~= "table" then
+    warn("Gagal memuat Tora Library:", library)
+    return
+end
+
+-- REMOTES
+local ShotFx = R:WaitForChild("ShotFx")
+local HerdShoot = R:WaitForChild("HerdShoot")
+local HerdWatch = R:WaitForChild("HerdWatch")
+local HerdList = R:WaitForChild("HerdList")
+local HerdKill = R:WaitForChild("HerdKill")
+local AfkUpgrade = R:WaitForChild("AfkUpgrade")
+local EggAction = R:WaitForChild("EggAction")
+
+-- PET DATABASE
+local okIndex, Index = pcall(function()
+    return require(RS.Shared.Creatures.Data.Index)
+end)
+
+if not okIndex or type(Index) ~= "table" then
+    warn("Gagal membaca Pet Index")
+    return
+end
+
+local rarityByName = {}
+local petCount = 0
+
+for _, pet in pairs(Index) do
+    if type(pet) == "table" and pet.name and pet.tier then
+        local rarity = tostring(pet.tier)
+        rarityByName[string.lower(tostring(pet.name))] = rarity
+
+        if pet.shown then
+            rarityByName[string.lower(tostring(pet.shown))] = rarity
+        end
+
+        petCount += 1
+    end
+end
+
+-- 8 RARITY FILTER
+local rarityList = {
+    "Ancient",
+    "Divine",
+    "Ethereal",
+    "Cosmic",
+    "Eternal",
+    "Secret",
+    "Mystery",
+    "Scaled"
+}
+
+local selectedRarities = {}
+
+for _, rarity in ipairs(rarityList) do
+    selectedRarities[rarity] = false
+end
+
+-- STAGES
+local STAGES = {
+    [1] = "Peternakan",
+    [2] = "Hutan",
+    [3] = "Sabana",
+    [4] = "Rimba",
+    [5] = "Gurun",
+    [6] = "Kutub Es",
+    [7] = "Rawa",
+    [8] = "Laut",
+    [9] = "Laut Dalam",
+    [10] = "Prasejarah",
+    [11] = "Sirkus",
+    [12] = "Kerangka",
+    [13] = "Gunung Api",
+    [14] = "Negeri Naga",
+    [15] = "Mesin dan UFO",
+    [16] = "Medan Perang",
+    [17] = "Mitos"
+}
+
+local MAX_STAGE = 17
+
+-- STATE
+local alive = true
+local running = false
+local trainOn = false
+local stage = 1
+local delay = 0.45
+
+local kills = 0
+local shots = 0
+local trainCount = 0
+
+local tried = {}
+local lastMsg = ""
+local targetMsg = ""
+local trainMsg = ""
+
+local flashMsg = ""
+local flashUntil = 0
+local warnedTrain = false
+
+local statusB
+
+local function flash(message)
+    flashMsg = message
+    flashUntil = os.clock() + 2
+end
+
+-- ANIMAL NAME & RARITY
+local function animalName(a)
+    if type(a.Name) == "string" then
+        return a.Name
+    end
+
+    if type(a.name) == "string" then
+        return a.name
+    end
+
+    return nil
+end
+
+local function getRarity(name)
+    if not name then
+        return nil
+    end
+
+    return rarityByName[string.lower(tostring(name))]
+end
+
+-- KILL EVENT
+local killConn = HerdKill.OnClientEvent:Connect(function(id)
+    if tried[id] then
+        kills += 1
+    end
+
+    tried[id] = nil
+end)
+
+-- STAGE
+local function watchStages()
+    local t = {}
+
+    for i = 1, stage do
+        t[i] = i
+    end
+
+    pcall(function()
+        HerdWatch:FireServer(t)
+    end)
+end
+
+local function setStage(s)
+    stage = math.clamp(s, 1, MAX_STAGE)
+    tried = {}
+    targetMsg = ""
+
+    watchStages()
+    flash("Stage: " .. STAGES[stage])
+end
+
+-- TARGET PICKER
+local function pickTarget(list)
+    local now = os.clock()
+
+    for id, t in pairs(tried) do
+        if now - t > 10 then
+            tried[id] = nil
+        end
+    end
+
+    for _, a in pairs(list) do
+        if type(a) == "table" and a.Id ~= nil then
+            local animalStage = tonumber(a.Stage)
+
+            local correctStage =
+                a.Stage == nil or animalStage == stage
+
+            local name = animalName(a)
+            local rarity = getRarity(name)
+
+            local allowed =
+                rarity ~= nil
+                and selectedRarities[rarity] == true
+
+            if correctStage and allowed then
+                local previous = tried[a.Id]
+
+                if not previous or now - previous > 3 then
+                    return a, name, rarity
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+-- SHOOT
+local function vec(x, y, z)
+    if vector and vector.create then
+        return vector.create(x, y, z)
+    end
+
+    return Vector3.new(x, y, z)
+end
+
+local function shootOnce()
+    local ok, list = pcall(function()
+        return HerdList:InvokeServer(stage)
+    end)
+
+    if not ok or type(list) ~= "table" then
+        lastMsg = "HerdList gagal"
+        return false
+    end
+
+    local a, name, rarity = pickTarget(list)
+
+    if not a then
+        lastMsg = "Tidak ada target sesuai filter"
+        return false
+    end
+
+    tried[a.Id] = os.clock()
+
+    pcall(function()
+        ShotFx:FireServer(
+            vec(
+                math.random(-20, 20),
+                a.Y or -15,
+                a.Z or 0
+            )
+        )
+    end)
+
+    task.wait(0.03)
+
+    local okShoot = pcall(function()
+        HerdShoot:FireServer(a.Id)
+    end)
+
+    if not okShoot then
+        tried[a.Id] = nil
+        lastMsg = "HerdShoot gagal"
+        return false
+    end
+
+    shots += 1
+    lastMsg = ""
+    targetMsg = tostring(name) .. " | " .. tostring(rarity)
+
+    return true
+end
+
+-- AUTO TRAIN
+local VIM
+
+pcall(function()
+    VIM = game:GetService("VirtualInputManager")
+end)
+
+local function getTrainBtn()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local s = pg and pg:FindFirstChild("AfkStation")
+    local t = s and s:FindFirstChild("Tap")
+
+    return t and t:FindFirstChild("Button")
+end
+
+local function onScreen(obj)
+    local o = obj
+
+    while o and o ~= game do
+        if o:IsA("GuiObject") and not o.Visible then
+            return false
+        end
+
+        if o:IsA("ScreenGui") and not o.Enabled then
+            return false
+        end
+
+        o = o.Parent
+    end
+
+    return obj.AbsoluteSize.X > 0
+        and obj.AbsoluteSize.Y > 0
+end
+
+local function fireSignal(btn, sig)
+    local did = false
+
+    if getconnections then
+        local ok, conns = pcall(function()
+            return getconnections(btn[sig])
+        end)
+
+        if ok and conns then
+            for _, c in ipairs(conns) do
+                if pcall(function()
+                    c:Fire()
+                end) then
+                    did = true
+                end
+            end
+        end
+    end
+
+    if not did and firesignal then
+        if pcall(function()
+            firesignal(btn[sig])
+        end) then
+            did = true
+        end
+    end
+
+    return did
+end
+
+local function clickGui(btn)
+    for _, sig in ipairs({
+        "Activated",
+        "TouchTap",
+        "MouseButton1Click"
+    }) do
+        if fireSignal(btn, sig) then
+            return sig
+        end
+    end
+
+    if VIM then
+        local p = btn.AbsolutePosition + btn.AbsoluteSize / 2
+        local inset = game:GetService("GuiService"):GetGuiInset()
+
+        local ok = pcall(function()
+            VIM:SendMouseButtonEvent(
+                p.X, p.Y + inset.Y, 0, true, game, 0
+            )
+
+            VIM:SendMouseButtonEvent(
+                p.X, p.Y + inset.Y, 0, false, game, 0
+            )
+        end)
+
+        if ok then
+            return "Mouse"
+        end
+    end
+
+    return nil
+end
+
+-- GUI 1: TARGET & MENU LAIN
+local win = library:CreateWindow("Target & Menu Lain")
+
+win:AddToggle({
+    text = "Auto Farm",
+    state = false,
+
+    callback = function(state)
+        running = state
+
+        if state then
+            tried = {}
+            watchStages()
+            flash("Auto Farm ON")
+        else
+            targetMsg = ""
+            flash("Auto Farm OFF")
+        end
+    end
+})
+
+local stageValues = {}
+
+for i = 1, MAX_STAGE do
+    stageValues[i] = i .. " - " .. STAGES[i]
+end
+
+win:AddList({
+    text = "Stage",
+    values = stageValues,
+    value = stageValues[1],
+
+    callback = function(value)
+        local n = tonumber(
+            string.match(tostring(value), "^%d+")
+        )
+
+        if n then
+            setStage(n)
+        end
+    end
+})
+
+win:AddSlider({
+    text = "Jeda (ms)",
+    min = 100,
+    max = 1000,
+    value = 450,
+    float = 50,
+
+    callback = function(v)
+        delay = math.clamp(v, 100, 1000) / 1000
+    end
+})
+
+win:AddToggle({
+    text = "Auto Train x2",
+    state = false,
+
+    callback = function(state)
+        trainOn = state
+
+        if not state then
+            trainMsg = ""
+        end
+
+        flash(state and "Auto Train ON" or "Auto Train OFF")
+    end
+})
+
+win:AddButton({
+    text = "Upgrade Training",
+
+    callback = function()
+        local ok = pcall(function()
+            AfkUpgrade:FireServer()
+        end)
+
+        flash(ok and "Upgrade Training terkirim"
+            or "Upgrade Training gagal")
+    end
+})
+
+win:AddButton({
+    text = "Sell All",
+
+    callback = function()
+        local ok = pcall(function()
+            EggAction:FireServer("SellAll")
+        end)
+
+        flash(ok and "Sell All terkirim"
+            or "Sell All gagal")
+    end
+})
+
+win:AddButton({
+    text = "Equip Best",
+
+    callback = function()
+        local ok = pcall(function()
+            EggAction:FireServer("EquipBest")
+        end)
+
+        flash(ok and "Equip Best terkirim"
+            or "Equip Best gagal")
+    end
+})
+
+statusB = win:AddLabel({
+    text = "Auto Farm OFF"
+})
+
+-- GUI 2: PET RARITY FILTER
+local win2 = library:CreateWindow("Pet Rarity Filter")
+
+for _, rarity in ipairs(rarityList) do
+    local name = rarity
+
+    win2:AddToggle({
+        text = name,
+        state = false,
+
+        callback = function(state)
+            selectedRarities[name] = state
+        end
+    })
+end
+
+win2:AddButton({
+    text = "ON Semua",
+
+    callback = function()
+        for _, rarity in ipairs(rarityList) do
+            selectedRarities[rarity] = true
+        end
+
+        flash("Semua rarity ON")
+    end
+})
+
+win2:AddButton({
+    text = "OFF Semua",
+
+    callback = function()
+        for _, rarity in ipairs(rarityList) do
+            selectedRarities[rarity] = false
+        end
+
+        flash("Semua rarity OFF")
+    end
+})
+
+-- USERNAME
+win2:AddLabel({
+    text = "Usn:Itsmerifaldi"
+})
+
+-- INITIALIZE
+library:Init()
+
+-- STOP FUNCTION
+local function stopAll()
+    alive = false
+    running = false
+    trainOn = false
+
+    pcall(function()
+        killConn:Disconnect()
+    end)
+end
+
+pcall(function()
+    if getgenv then
+        getgenv().__PetFarmStop = stopAll
+    end
+end)
+
+-- AUTO FARM LOOP
+task.spawn(function()
+    while alive do
+        task.wait(delay)
+
+        if running then
+            local ok, err = pcall(shootOnce)
+
+            if not ok then
+                lastMsg = "Farm error"
+                warn("[AutoFarmPet]", err)
+            end
+        end
+    end
+end)
+
+-- HERDWATCH LOOP
+task.spawn(function()
+    while alive do
+        task.wait(3)
+
+        if running then
+            watchStages()
+        end
+    end
+end)
+
+-- AUTO TRAIN LOOP
+task.spawn(function()
+    local lastClick = 0
+    local busy = false
+
+    while alive do
+        task.wait(0.05)
+
+        if trainOn then
+            local b = getTrainBtn()
+
+            if b and onScreen(b) then
+                local now = os.clock()
+
+                if not busy and now - lastClick >= 0.25 then
+                    lastClick = now
+                    busy = true
+
+                    task.spawn(function()
+                        local ok, method = pcall(clickGui, b)
+
+                        if ok and method then
+                            trainCount += 1
+                            trainMsg = "Train klik [" ..
+                                trainCount .. "]"
+                        else
+                            trainMsg = "Train gagal klik"
+
+                            if not warnedTrain then
+                                warnedTrain = true
+                                warn("Auto Train gagal")
+                            end
+                        end
+
+                        busy = false
+                    end)
+                end
+            else
+                trainMsg = "Train: menunggu tombol"
+            end
+        end
+    end
+end)
+
+-- STATUS LOOP
+task.spawn(function()
+    while alive do
+        task.wait(0.3)
+
+        if os.clock() < flashUntil then
+            statusB.Text = flashMsg
+
+        elseif lastMsg ~= "" then
+            statusB.Text = lastMsg
+
+        elseif running and targetMsg ~= "" then
+            statusB.Text = "Target: " .. targetMsg
+
+        elseif trainOn then
+            statusB.Text = trainMsg
+
+        else
+            statusB.Text =
+                "Farm OFF | Kills: " ..
+                kills .. " | Shots: " .. shots
+        end
+    end
+end)
+
+print("[AutoFarmPet] Loaded successfully")
+print("[AutoFarmPet] Pet Index: " .. petCount)
+print("[AutoFarmPet] 2 GUI loaded")
+print("[AutoFarmPet] 8 rarity OFF")
